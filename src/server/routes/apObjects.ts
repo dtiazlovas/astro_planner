@@ -9,7 +9,9 @@ import {
   updateApObject,
   deleteApObject,
   reorderAllApObjects,
+  splitMosaic,
   MosaicValidationError,
+  type MosaicSplitOverrides,
 } from '../services/apObjectService.js'
 import { assignUnassignedToActivePlan } from '../services/apPlanSessionService.js'
 import type { CreateApObjectDto, UpdateApObjectDto } from '../models/ApObject.js'
@@ -55,7 +57,30 @@ router.post('/:id/assign-to-plan', async (req: Request, res: Response) => {
   }
 })
 
-router.get('/:id/plan-progress', async (req: Request, res: Response) => {
+// Turns a mosaic back into a plain object, splitting it per shot panel.
+// `dryRun` reports what would happen without changing anything; name, folder
+// and aliases, when sent, stand in for the stored ones (an edit being saved).
+router.post('/:id/split-mosaic', async (req: Request, res: Response) => {
+  const id = Number(req.params.id)
+  if (Number.isNaN(id)) { res.status(400).json({ error: 'Invalid id' }); return }
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const str = (v: unknown) => typeof v === 'string' ? v : null
+  const overrides: MosaicSplitOverrides = {}
+  if (typeof body.name === 'string') overrides.name = body.name
+  if ('folder' in body) overrides.folder = str(body.folder)
+  if ('aliases' in body) overrides.aliases = str(body.aliases)
+  try {
+    const result = await splitMosaic(id, overrides, body.dryRun === true)
+    if (!result) { res.status(404).json({ error: 'Not found' }); return }
+    res.json(result)
+  } catch (err) {
+    if (err instanceof MosaicValidationError) { res.status(400).json({ error: err.message }); return }
+    console.error('splitMosaic error:', err)
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+router.get('/:id/plan-progress',async (req: Request, res: Response) => {
   const id = Number(req.params.id)
   if (Number.isNaN(id)) { res.status(400).json({ error: 'Invalid id' }); return }
   try {

@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { getObjects, getObjectTypes, getObjectFilterStats, getObjectPlanProgress, getPlans, assignToActivePlan, createObject, updateObject, deleteObject, reorderObjects, getFilters, getExposures, getSessions, getImportedRecords, saveImportedAnalysis, getPsfswAnchors, savePsfswAnchor, type PsfswAnchorRow } from '../api'
-import type { ApObject, ApObjectType, ObjectFilterStat, PlanProgressItem } from '../types'
+import { getObjects, getObjectTypes, getObjectFilterStats, getObjectPlanProgress, getPlans, assignToActivePlan, createObject, updateObject, deleteObject, reorderObjects, getFilters, getExposures, getSessions, getImportedRecords, saveImportedAnalysis, getPsfswAnchors, savePsfswAnchor, splitMosaic, type PsfswAnchorRow } from '../api'
+import type { ApObject, ApObjectType, ObjectFilterStat, PlanProgressItem, MosaicSplitResult } from '../types'
 import { fetchPatterns, fetchDayStartHour } from '../utils/filePattern'
-import { ensureImagesFolderAccess, listObjectFolderEntries, getObjectFolderFiles, deleteObjectFolderFiles, moveObjectFolderFiles } from '../utils/imagesFolder'
+import {
+  ensureImagesFolderAccess, listObjectFolderEntries, getObjectFolderFiles, deleteObjectFolderFiles, moveObjectFolderFiles,
+  moveImagesFiles, panelFolderMoves, pruneEmptiedFolders, suggestObjectFolder, type FolderEntry, type FileMove,
+} from '../utils/imagesFolder'
 import MosaicEditor, { PLAIN_MOSAIC, mosaicProblem, type MosaicValue } from '../components/MosaicEditor'
 import { scanObjectFiles, applyObjectSync, cullSubset, type SyncScanResult } from '../utils/objectSync'
 import { groupRecords, ensureAnchor, toAnchorMap, medianOf, scaleBy, anchorKeyOf, type AnchorMap, type GroupedRecord } from '../utils/psfsw'
@@ -20,6 +23,13 @@ import ObjectSky from '../components/ObjectSky'
 import { fetchLatitude, parsePosition, upcomingNightEvening, DEFAULT_LATITUDE } from '../utils/astro'
 
 const emptyForm = { name: '', typeId: '', position_json: '', comment: '', aliases: '', active: true, folder: '' }
+
+/** What the object form sends on save. */
+interface UpdatePayload {
+  name: string; type: number; position_json: string; comment: string | null; aliases: string | null
+  active: boolean; folder: string | null
+  mosaic_rows: number; mosaic_cols: number; mosaic_panels: string[] | null
+}
 
 /** One chart's worth of subs in the sync dialog: a filter, or a filter on one mosaic panel. */
 interface QualityGroupDef { key: string; filterId: number; panel: string | null; name: string }
@@ -73,6 +83,15 @@ export default function ObjectsPage() {
   const [syncingId, setSyncingId] = useState<number | null>(null)
   const [syncPreview, setSyncPreview] = useState<{ obj: ApObject; scan: SyncScanResult } | null>(null)
   const [syncApplying, setSyncApplying] = useState(false)
+  // A mosaic's layout being removed in the edit form: what the server says will
+  // happen, waiting for the user to confirm, then progress and the outcome.
+  const [unmosaic, setUnmosaic] = useState<{
+    obj: ApObject
+    rest: Omit<UpdatePayload, 'mosaic_rows' | 'mosaic_cols' | 'mosaic_panels'>
+    plan: MosaicSplitResult
+    progress: string | null
+    outcome: string[] | null
+  } | null>(null)
 
   // ── sub-quality analysis inside the sync dialog ──────────────
   // Per quality group — a filter, or for a mosaic a filter on one panel: quality
@@ -114,29 +133,27 @@ export default function ObjectsPage() {
     setSyncPreview(null)
   }
 
+  // Objects, types, and which objects have an active plan with its progress.
+  const loadAll = async () => {
+    const [objs, ts, plans] = await Promise.all([getObjects(activeId), getObjectTypes(), getPlans(undefined, activeId)])
+    setObjects(objs)
+    setTypes(ts)
+    const activePlanObjIds = [...new Set(plans.filter(p => p.active).map(p => p.object))]
+    setActivePlanObjectIds(new Set(activePlanObjIds))
+    const progressResults = await Promise.all(
+      activePlanObjIds.map(id => getObjectPlanProgress(id, activeId).catch(() => [] as PlanProgressItem[]))
+    )
+    const map = new Map<number, PlanProgressItem[]>()
+    activePlanObjIds.forEach((id, i) => {
+      if (progressResults[i].length > 0) map.set(id, progressResults[i])
+    })
+    setPlanProgress(map)
+  }
+
   useEffect(() => {
-    const load = async () => {
-      try {
-        const [objs, ts, plans] = await Promise.all([getObjects(activeId), getObjectTypes(), getPlans(undefined, activeId)])
-        setObjects(objs)
-        setTypes(ts)
-        const activePlanObjIds = [...new Set(plans.filter(p => p.active).map(p => p.object))]
-        setActivePlanObjectIds(new Set(activePlanObjIds))
-        const progressResults = await Promise.all(
-          activePlanObjIds.map(id => getObjectPlanProgress(id, activeId).catch(() => [] as PlanProgressItem[]))
-        )
-        const map = new Map<number, PlanProgressItem[]>()
-        activePlanObjIds.forEach((id, i) => {
-          if (progressResults[i].length > 0) map.set(id, progressResults[i])
-        })
-        setPlanProgress(map)
-      } catch {
-        setError('Failed to load data')
-      } finally {
-        setLoading(false)
-      }
-    }
-    load()
+    loadAll()
+      .catch(() => setError('Failed to load data'))
+      .finally(() => setLoading(false))
     // Rig-specific expanded state doesn't survive a rig change.
     setExpandedIds(new Set()); setExpandedStats(new Map()); setFocusedFilter(new Map()); setSelectedPanel(new Map()); setPlansForId(null)
   }, [activeId])
@@ -653,10 +670,25 @@ export default function ObjectsPage() {
     setSubmitting(true); setError(null)
     const problem = mosaicProblem(mosaic)
     if (problem) { setError(problem); setSubmitting(false); return }
-    const payload = {
+    const payload: UpdatePayload = {
       name: form.name.trim(), type: Number(form.typeId), position_json: form.position_json.trim(),
       comment: form.comment.trim() || null, aliases: form.aliases.trim() || null, active: form.active, folder: form.folder.trim() || null,
       mosaic_rows: mosaic.rows, mosaic_cols: mosaic.cols, mosaic_panels: mosaic.panels?.map(p => p.trim()) ?? null,
+    }
+    // Removing a mosaic splits it per shot panel and moves files — never as a
+    // side effect of Save: work out what would happen and ask first.
+    const before = editingId !== null ? objects.find(o => o.id === editingId) : undefined
+    if (before?.mosaic_panels && mosaic.rows * mosaic.cols === 1) {
+      try {
+        const plan = await splitMosaic(before.id, { dryRun: true, name: payload.name, folder: payload.folder, aliases: payload.aliases })
+        const { mosaic_rows: _r, mosaic_cols: _c, mosaic_panels: _p, ...rest } = payload
+        setUnmosaic({ obj: before, rest, plan, progress: null, outcome: null })
+      } catch (err) {
+        setError(`Failed to update object — ${err instanceof Error ? err.message : 'could not plan the mosaic removal'}`)
+      } finally {
+        setSubmitting(false)
+      }
+      return
     }
     try {
       if (editingId !== null) {
@@ -675,6 +707,77 @@ export default function ObjectsPage() {
     } finally {
       setSubmitting(false)
     }
+  }
+
+  /**
+   * Runs a confirmed mosaic removal: the database first, in one transaction on
+   * the server, then the files, each copied and verified before its original
+   * goes. Folder access is checked before anything changes, so a refusal
+   * leaves the object exactly as it was.
+   */
+  const handleConfirmUnmosaic = async () => {
+    if (!unmosaic) return
+    const { obj, rest, plan } = unmosaic
+    const oldFolder = obj.folder
+    setError(null)
+    setUnmosaic(u => u && { ...u, progress: 'Preparing…' })
+    try {
+      let dir: FileSystemDirectoryHandle | null = null
+      let entries: FolderEntry[] = []
+      if (plan.mode !== 'plain' && oldFolder) {
+        dir = await ensureImagesFolderAccess()
+        if (!dir) throw new Error('Images folder not accessible — choose it in Settings and grant access. Nothing was changed.')
+        entries = await listObjectFolderEntries(dir, oldFolder)
+      }
+
+      // The form's other fields, then the split; the split itself renames.
+      setUnmosaic(u => u && { ...u, progress: 'Updating the database…' })
+      await updateObject(obj.id, rest)
+      const result = await splitMosaic(obj.id, { dryRun: false, name: rest.name, folder: rest.folder, aliases: rest.aliases })
+
+      const moves: FileMove[] = []
+      if (dir && oldFolder)
+        for (const part of result.parts)
+          if (part.folder) moves.push(...panelFolderMoves(entries, oldFolder, part.panel, part.folder))
+      let stats = { moved: 0, conflicts: 0, failed: 0 }
+      if (dir && moves.length) {
+        stats = await moveImagesFiles(dir, moves, (current, total) =>
+          setUnmosaic(u => u && { ...u, progress: `Moving files… ${current} / ${total}` }))
+        // The old folder goes too once empty, unless the object still lives there.
+        const norm = (f: string | null) => (f ?? '').split(/[\\/]/).map(s => s.trim().toLowerCase()).filter(Boolean).join('/')
+        const originalFolder = result.mode === 'split' && !result.keepsOriginal ? result.parts[0].folder : rest.folder
+        await pruneEmptiedFolders(dir, oldFolder!, moves, norm(originalFolder) !== norm(oldFolder))
+      }
+      // Panels with files but no recorded subs aren't part of any split: their
+      // folders are left where they are, for the user to deal with.
+      const moved = new Set(result.parts.map(p => p.panel.toLowerCase()))
+      const leftBehind = entries.filter(e => e.dir.some((s, i) => i >= 1 && obj.mosaic_panels!.some(p => p.toLowerCase() === s.toLowerCase() && !moved.has(s.toLowerCase())))).length
+
+      const lines: string[] = []
+      if (result.mode === 'plain') lines.push(`${rest.name} is no longer a mosaic. No panel had recorded subs, so no files were moved.`)
+      else if (result.mode === 'flatten') lines.push(`${rest.name} is no longer a mosaic. Panel ${result.parts[0].panel} was the only one with recorded subs; its files were moved out of the panel folder.`)
+      else lines.push(`Split into ${result.parts.map(p => p.name).join(', ')}.`)
+      if (dir) {
+        lines.push(`Moved ${stats.moved} file${stats.moved !== 1 ? 's' : ''}.`)
+        if (stats.conflicts) lines.push(`${stats.conflicts} left in place: a file of that name is already at the destination.`)
+        if (stats.failed) lines.push(`${stats.failed} could not be moved and were left where they were.`)
+        if (leftBehind) lines.push(`${leftBehind} file${leftBehind !== 1 ? 's' : ''} in panel folders with no recorded subs were left where they are.`)
+      } else if (plan.mode !== 'plain') {
+        lines.push('The object has no folder set, so no files were moved.')
+      }
+      setUnmosaic(u => u && { ...u, progress: null, outcome: lines })
+      await loadAll().catch(() => {})
+    } catch (err) {
+      setUnmosaic(u => u && { ...u, progress: null })
+      setError(err instanceof Error && !/^\d{3} /.test(err.message) ? err.message : 'Removing the mosaic failed')
+      await loadAll().catch(() => {})
+    }
+  }
+
+  const closeUnmosaic = () => {
+    const finished = unmosaic?.outcome != null
+    setUnmosaic(null)
+    if (finished) { setShowForm(false); setEditingId(null); setForm(emptyForm); setMosaic(PLAIN_MOSAIC) }
   }
 
   const handleToggleActive = async (obj: ApObject) => {
@@ -1095,7 +1198,17 @@ export default function ObjectsPage() {
               <div className="form-grid">
                 <div className="form-field">
                   <label htmlFor="obj-name">Name</label>
-                  <input id="obj-name" value={form.name} onChange={set('name')} required placeholder="e.g. Andromeda Galaxy" autoFocus />
+                  <input id="obj-name" value={form.name} required placeholder="e.g. Andromeda Galaxy" autoFocus
+                    onChange={e => {
+                      const name = e.target.value
+                      // A new object's folder follows its name until typed over.
+                      // An existing one's never does: its files are already there.
+                      setForm(f => ({
+                        ...f, name,
+                        folder: editingId === null && (f.folder === '' || f.folder === suggestObjectFolder(f.name))
+                          ? suggestObjectFolder(name) : f.folder,
+                      }))
+                    }} />
                 </div>
                 <div className="form-field">
                   <label htmlFor="obj-type">Type</label>
@@ -1123,6 +1236,17 @@ export default function ObjectsPage() {
                 <div className="form-field form-field--full">
                   <label htmlFor="obj-folder">Folder</label>
                   <input id="obj-folder" value={form.folder} onChange={set('folder')} placeholder="e.g. M31" spellCheck={false} />
+                  {!form.folder.trim() && (
+                    <span className="cell-muted" style={{ fontSize: '0.8rem' }}>
+                      Without a folder, subs can't be imported to this object and it has no file sync.
+                      {form.name.trim() && suggestObjectFolder(form.name) && (
+                        <> <button type="button" className="btn btn-sm btn-ghost"
+                          onClick={() => setForm(f => ({ ...f, folder: suggestObjectFolder(f.name) }))}>
+                          Use “{suggestObjectFolder(form.name)}”
+                        </button></>
+                      )}
+                    </span>
+                  )}
                 </div>
                 <div className="form-field form-field--full">
                   <label>Mosaic</label>
@@ -1449,6 +1573,87 @@ export default function ObjectsPage() {
                   {deletingId === confirmingId ? 'Deleting…' : 'Delete'}
                 </button>
                 <button className="btn btn-ghost" onClick={() => setConfirmingId(null)}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {unmosaic && (() => {
+        const { obj, plan, progress, outcome } = unmosaic
+        const busy = progress !== null
+        const subs = (n: number) => `${n} entr${n !== 1 ? 'ies' : 'y'}`
+        const path = (f: string | null) => f ? <code className="inline-code">{f}</code> : <span className="cell-muted">no folder</span>
+        return (
+          <div className="modal-backdrop">
+            <div className="modal-dialog">
+              <div className="modal-dialog__header">
+                <span className="modal-dialog__title">{outcome ? 'Mosaic removed' : 'Remove mosaic?'}</span>
+              </div>
+              {error && <div className="error-banner">{error}</div>}
+              {outcome ? (
+                <div style={{ color: '#cbd5e1' }}>
+                  {outcome.map((l, i) => <p key={i} style={{ margin: '0 0 0.4rem' }}>{l}</p>)}
+                </div>
+              ) : (
+                <div style={{ color: '#cbd5e1' }}>
+                  <p style={{ margin: '0 0 0.6rem' }}>
+                    Are you sure you want <strong style={{ color: '#e2e8f0' }}>{obj.name}</strong> to stop being a mosaic?
+                    {' '}This can't be undone from here.
+                  </p>
+                  {plan.mode === 'plain' && (
+                    <p style={{ margin: 0 }}>No panel has recorded subs, so only the layout is removed. No files are moved.</p>
+                  )}
+                  {plan.mode === 'flatten' && (
+                    <p style={{ margin: 0 }}>
+                      Only panel <strong>{plan.parts[0].panel}</strong> has recorded subs ({subs(plan.parts[0].entries)}).
+                      {' '}The object keeps its name; its files move up out of the panel folder
+                      (<code className="inline-code">{obj.folder ?? '…'}/&lt;filter&gt;/{plan.parts[0].panel}</code> → <code className="inline-code">{plan.parts[0].folder ?? '…'}/&lt;filter&gt;</code>),
+                      {' '}and its aliases become <code className="inline-code">{plan.parts[0].aliases}</code> so the suffixed filenames still match.
+                    </p>
+                  )}
+                  {plan.mode === 'split' && (
+                    <>
+                      <p style={{ margin: '0 0 0.4rem' }}>It will be split into one object per panel with recorded subs, each with a copy of its plans and its own PSFSW scale:</p>
+                      <ul style={{ margin: '0 0 0.6rem', paddingLeft: '1.2rem' }}>
+                        {plan.parts.map(p => (
+                          <li key={p.panel}>
+                            <strong style={{ color: '#e2e8f0' }}>{p.name}</strong> — panel {p.panel}, {subs(p.entries)}, folder {path(p.folder)}
+                            {p.objectId === obj.id && <span className="cell-muted"> (this object, renamed)</span>}
+                          </li>
+                        ))}
+                      </ul>
+                      {plan.keepsOriginal && (
+                        <p style={{ margin: '0 0 0.4rem' }}>
+                          {obj.name} keeps its name and its {subs(plan.unpanelledEntries)} with no panel.
+                        </p>
+                      )}
+                      <p style={{ margin: 0 }}>
+                        Files move from each panel folder to the new object's folder
+                        (<code className="inline-code">{obj.folder ?? '…'}/&lt;filter&gt;/{plan.parts[0].panel}</code> → <code className="inline-code">{plan.parts[0].folder ?? '…'}/&lt;filter&gt;</code>).
+                      </p>
+                    </>
+                  )}
+                  {plan.mode !== 'plain' && (
+                    <p className="cell-muted" style={{ margin: '0.6rem 0 0', fontSize: '0.85rem' }}>
+                      Each file is copied and checked before its original is removed. Nothing is deleted; files that can't
+                      be moved stay where they are.
+                    </p>
+                  )}
+                  {progress && <p style={{ margin: '0.6rem 0 0' }}>{progress}</p>}
+                </div>
+              )}
+              <div className="form-actions">
+                {outcome ? (
+                  <button className="btn btn-primary" onClick={closeUnmosaic}>Done</button>
+                ) : (
+                  <>
+                    <button className="btn btn-danger" onClick={handleConfirmUnmosaic} disabled={busy}>
+                      {busy ? 'Working…' : plan.mode === 'split' ? `Split into ${plan.parts.length} objects` : 'Remove mosaic'}
+                    </button>
+                    <button className="btn btn-ghost" onClick={closeUnmosaic} disabled={busy}>Cancel</button>
+                  </>
+                )}
               </div>
             </div>
           </div>

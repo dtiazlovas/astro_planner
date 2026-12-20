@@ -53,6 +53,30 @@ export interface PlanProgressItem {
   panels?: PanelProgress[]
 }
 
+/**
+ * What turning a mosaic back into a plain object does. `plain`: no panel has
+ * entries, only the layout goes. `flatten`: one panel has entries, the object
+ * keeps its name and that panel's subs move up out of the panel folder. `split`:
+ * each panel with entries becomes its own object, named and foldered
+ * `<name><suffix>`.
+ */
+export interface MosaicSplitPart {
+  panel: string
+  objectId: number | null   // null in a dry run for an object not yet created
+  name: string
+  folder: string | null
+  aliases: string | null
+  entries: number
+}
+export interface MosaicSplitResult {
+  mode: 'plain' | 'flatten' | 'split'
+  /** In a split, whether the original object stays as itself: it has entries
+      that carry no panel, so it can't become one of the parts. */
+  keepsOriginal: boolean
+  unpanelledEntries: number
+  parts: MosaicSplitPart[]
+}
+
 type Computed = 'id' | 'total_seconds' | 'unassigned_seconds'
 export type CreateApObjectDto = Omit<ApObject, Computed>
 export type UpdateApObjectDto = Partial<Omit<ApObject, Computed>>

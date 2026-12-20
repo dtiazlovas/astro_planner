@@ -118,8 +118,16 @@ export interface CopyStats {
   replaced: { objectFolder: string; dir: string[]; name: string }[]
 }
 
+/**
+ * A folder name for an object, from its name or a filename target: the name
+ * with characters a folder can't hold removed. Only a suggestion — the user can
+ * change it before saving.
+ */
+export const suggestObjectFolder = (name: string): string =>
+  name.replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '')
+
 // Folder settings may contain nested paths ("Galaxies/M31") — resolve each segment.
-const segments = (s: string) => s.split(/[\\/]/).map(p => p.trim()).filter(Boolean)
+const segments =(s: string) => s.split(/[\\/]/).map(p => p.trim()).filter(Boolean)
 
 async function getDestDir(root: FileSystemDirectoryHandle, item: CopyItem): Promise<FileSystemDirectoryHandle> {
   let dir = root
@@ -150,24 +158,78 @@ export async function listObjectFolderEntries(root: FileSystemDirectoryHandle, o
 export interface FileMove { name: string; from: string[]; to: string[] }
 export interface MoveStats { moved: number; conflicts: number; failed: number }
 
-/**
- * Moves files between folders of one object folder. Copy, read the copy back
- * and compare sizes, and only then remove the original: a sub must never exist
- * in neither place. A destination that already holds a file of that name is
- * left alone along with the source (a conflict, for the user to look at) —
- * nothing here overwrites or deletes a file it hasn't just verified a copy of.
- */
+/** Moves files between folders of one object folder; see moveImagesFiles. */
 export async function moveObjectFolderFiles(
   root: FileSystemDirectoryHandle,
   objectFolder: string,
   moves: FileMove[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<MoveStats> {
+  if (!await resolveObjectDir(root, objectFolder)) return { moved: 0, conflicts: 0, failed: moves.length }
+  const base = segments(objectFolder)
+  return moveImagesFiles(root, moves.map(m => ({ name: m.name, from: [...base, ...m.from], to: [...base, ...m.to] })), onProgress)
+}
+
+/**
+ * The moves that take a mosaic panel's files out of their panel folder: a file
+ * at `<from>/<filter…>/<panel>/…` goes to `<to>/<filter…>/…`. The panel folder
+ * is the first one below the object folder's top level named for the panel, so
+ * a filter folder that happens to share the name isn't mistaken for it. Every
+ * file under the panel folder goes, derived copies included — they belong to
+ * that star field as much as the originals do. Paths are from the images root.
+ */
+export function panelFolderMoves(entries: FolderEntry[], fromFolder: string, panel: string, toFolder: string): FileMove[] {
+  const from = segments(fromFolder), to = segments(toFolder)
+  const p = panel.trim().toLowerCase()
+  const out: FileMove[] = []
+  for (const e of entries) {
+    const i = e.dir.findIndex((s, idx) => idx >= 1 && s.toLowerCase() === p)
+    if (i < 0) continue
+    out.push({ name: e.name, from: [...from, ...e.dir], to: [...to, ...e.dir.slice(0, i), ...e.dir.slice(i + 1)] })
+  }
+  return out
+}
+
+/**
+ * After `moves`, removes the source folders they left empty, and their parents
+ * up to the object folder — the object folder itself only if `includeSelf`.
+ * Only ever empty ones: a non-recursive removeEntry refuses a folder that still
+ * holds anything, so nothing with a file in it can go.
+ */
+export async function pruneEmptiedFolders(
+  root: FileSystemDirectoryHandle, objectFolder: string, moves: FileMove[], includeSelf: boolean,
+): Promise<void> {
+  const floor = segments(objectFolder).length - (includeSelf ? 1 : 0)
+  if (floor < 0) return
+  const candidates = new Map<string, string[]>()
+  for (const m of moves)
+    for (let n = m.from.length; n > floor && n > 0; n--) candidates.set(m.from.slice(0, n).join('/').toLowerCase(), m.from.slice(0, n))
+  // Deepest first, so a parent is tried after its children are gone.
+  for (const path of [...candidates.values()].sort((a, b) => b.length - a.length)) {
+    try {
+      let parent = root
+      for (const part of path.slice(0, -1)) parent = await parent.getDirectoryHandle(part)
+      await parent.removeEntry(path[path.length - 1])
+    } catch {}
+  }
+}
+
+/**
+ * Moves files anywhere under the images folder; paths are from its root. Copy,
+ * read the copy back and compare sizes, and only then remove the original: a
+ * sub must never exist in neither place. A destination that already holds a
+ * file of that name is left alone along with the source (a conflict, for the
+ * user to look at) — nothing here overwrites or deletes a file it hasn't just
+ * verified a copy of.
+ */
+export async function moveImagesFiles(
+  root: FileSystemDirectoryHandle,
+  moves: FileMove[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<MoveStats> {
   const stats: MoveStats = { moved: 0, conflicts: 0, failed: 0 }
-  const base = await resolveObjectDir(root, objectFolder)
-  if (!base) { stats.failed = moves.length; return stats }
   const dirAt = async (path: string[], create: boolean): Promise<FileSystemDirectoryHandle> => {
-    let d = base
+    let d = root
     for (const part of path) d = await d.getDirectoryHandle(part, { create })
     return d
   }

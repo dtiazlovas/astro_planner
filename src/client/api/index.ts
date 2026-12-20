@@ -1,4 +1,4 @@
-import type { ApObject, ObjectFilterStat, PlanProgressItem, ApObjectType, ApSession, CreateApObjectDto, CreateApSessionDto, ApObjectSession, CreateApObjectSessionDto, ApExposure, ApFilter, ApPlan, ApPlanDetail, ApPlanSession, ApEquipment, CreateApEquipmentDto } from '../types'
+import type { ApObject, ObjectFilterStat, PlanProgressItem, MosaicSplitResult, ApObjectType, ApSession, CreateApObjectDto, CreateApSessionDto, ApObjectSession, CreateApObjectSessionDto, ApExposure, ApFilter, ApPlan, ApPlanDetail, ApPlanSession, ApEquipment, CreateApEquipmentDto } from '../types'
 
 const BASE = '/api'
 
@@ -42,7 +42,17 @@ export const updateObject = (id: number, data: Partial<Omit<ApObject, 'id'>>): P
     body: JSON.stringify(data),
   }).then(jsonWithError<ApObject>)
 
-export const getObjectFilterStats = (id: number, equipment?: number | null): Promise<ObjectFilterStat[]> =>
+export const splitMosaic = (
+  id: number,
+  data: { dryRun: boolean; name?: string; folder?: string | null; aliases?: string | null },
+): Promise<MosaicSplitResult> =>
+  fetch(`${BASE}/objects/${id}/split-mosaic`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  }).then(jsonWithError<MosaicSplitResult>)
+
+export const getObjectFilterStats =(id: number, equipment?: number | null): Promise<ObjectFilterStat[]> =>
   fetch(`${BASE}/objects/${id}/filter-stats${eqQuery(equipment)}`).then(json<ObjectFilterStat[]>)
 
 export const getAllFilterStats = (equipment?: number | null): Promise<ObjectFilterStat[]> =>

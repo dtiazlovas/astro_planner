@@ -1,5 +1,5 @@
 import { connectToDatabase } from '../db.js'
-import type { ApObject, ObjectFilterStat, PlanProgressItem, CreateApObjectDto, UpdateApObjectDto } from '../models/ApObject.js'
+import type { ApObject, ObjectFilterStat, PlanProgressItem, CreateApObjectDto, UpdateApObjectDto, MosaicSplitPart, MosaicSplitResult } from '../models/ApObject.js'
 
 // When `@equipment` is non-null, only count captures from sessions taken with that rig.
 const SELECT_WITH_CALC = `
@@ -245,6 +245,146 @@ export const updateApObject = async (id: number, data: UpdateApObjectDto): Promi
     if (mosaic) carryPanelRenames(id, before, mosaic)
   })()
   return getApObjectById(id)
+}
+
+// ── Mosaic → plain object ────────────────────────────────────────────────────
+// Undoing a mosaic can't just drop the layout: each panel is its own star field,
+// with its own entries and its own frozen PSFSW scale, and filenames still carry
+// the panel suffix ("fossil2"). So every panel with entries becomes an object
+// whose name *is* the suffixed target — files keep matching exactly — and takes
+// its entries, anchors and plan links along. With only one panel shot there is
+// nothing to split: the object stays, and gains the suffixed names as aliases.
+// Files are moved by the client afterwards; this only reshapes the database.
+
+const joinSuffix = (base: string, suffix: string) => `${base}${suffix}`
+const suffixAliases = (aliases: string | null, suffix: string): string[] =>
+  (aliases ?? '').split(';').map(a => a.trim()).filter(Boolean).map(a => joinSuffix(a, suffix))
+const suffixFolder = (folder: string | null, suffix: string): string | null => {
+  const f = (folder ?? '').trim().replace(/[\\/]+$/, '')
+  return f ? joinSuffix(f, suffix) : null
+}
+const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+export interface MosaicSplitOverrides { name?: string; folder?: string | null; aliases?: string | null }
+
+export const splitMosaic = async (id: number, overrides: MosaicSplitOverrides, dryRun: boolean): Promise<MosaicSplitResult | null> => {
+  const db = connectToDatabase()
+  const obj = await getApObjectById(id)
+  if (!obj) return null
+  if (!obj.mosaic_panels) throw new MosaicValidationError(`${obj.name} is not a mosaic`)
+  const name = overrides.name?.trim() || obj.name
+  const folder = 'folder' in overrides ? (overrides.folder?.trim() || null) : obj.folder
+  const aliases = 'aliases' in overrides ? (overrides.aliases?.trim() || null) : obj.aliases
+
+  // Panels with entries, every rig — the layout's own suffixes in grid order,
+  // then any left over from an earlier layout that entries still carry.
+  const counts = db.prepare(`
+    SELECT panel, COUNT(*) AS n FROM ap_object_session WHERE object = @id GROUP BY panel
+  `).all({ id }) as { panel: string | null; n: number }[]
+  const unpanelledEntries = counts.find(c => c.panel === null)?.n ?? 0
+  const byPanel = new Map(counts.filter(c => c.panel !== null).map(c => [c.panel!, c.n]))
+  const strays = [...byPanel.keys()].filter(p => !obj.mosaic_panels!.includes(p))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  const shot = [...obj.mosaic_panels.filter(p => byPanel.has(p)), ...strays]
+
+  const mode: MosaicSplitResult['mode'] = shot.length === 0 ? 'plain' : shot.length === 1 ? 'flatten' : 'split'
+  const keepsOriginal = mode === 'split' && unpanelledEntries > 0
+
+  let parts: MosaicSplitPart[]
+  let flattenAliases = aliases
+  if (mode === 'flatten') {
+    const p = shot[0]
+    // The suffixed target must still resolve to this object once it is plain.
+    const extra = [joinSuffix(name, p), ...suffixAliases(aliases, p)]
+    const have = new Set((aliases ?? '').split(';').map(a => normName(a.trim())).filter(Boolean))
+    const added = extra.filter(a => !have.has(normName(a)) && normName(a) !== normName(name))
+    flattenAliases = [...(aliases ? [aliases] : []), ...added].join('; ') || null
+    parts = [{ panel: p, objectId: id, name, folder, aliases: flattenAliases, entries: byPanel.get(p)! }]
+  } else {
+    parts = shot.map((p, i) => ({
+      panel: p,
+      objectId: i === 0 && !keepsOriginal ? id : null,
+      name: joinSuffix(name, p),
+      folder: suffixFolder(folder, p),
+      aliases: suffixAliases(aliases, p).join('; ') || null,
+      entries: byPanel.get(p)!,
+    }))
+  }
+
+  // A part's name must not already belong to another object, or imports would
+  // have two claimants for the same target.
+  if (mode === 'split') {
+    const others = (db.prepare('SELECT id, name, aliases FROM ap_object WHERE id != @id').all({ id }) as { id: number; name: string; aliases: string | null }[])
+    for (const part of parts) {
+      const n = normName(part.name)
+      const clash = others.find(o => [o.name, ...(o.aliases ?? '').split(';')].some(x => normName(x.trim()) === n))
+      if (clash) throw new MosaicValidationError(`Can't split: "${part.name}" would clash with the existing object "${clash.name}"`)
+    }
+  }
+
+  const result: MosaicSplitResult = { mode, keepsOriginal, unpanelledEntries, parts }
+  if (dryRun) return result
+
+  db.transaction(() => {
+    const original = db.prepare(`
+      UPDATE ap_object SET name = @name, folder = @folder, aliases = @aliases,
+        mosaic_rows = 1, mosaic_cols = 1, mosaic_panels = NULL
+      WHERE id = @id
+    `)
+    // OR REPLACE: a plain-object anchor ('' panel) for the same filter loses to
+    // the panel's, which is the scale this panel's subs were shown against.
+    const anchorsToPlain = db.prepare(`UPDATE OR REPLACE ap_psfsw_anchor SET object = @to, panel = '' WHERE object = @id AND panel = @panel`)
+    const entriesTo = db.prepare('UPDATE ap_object_session SET object = @to, panel = NULL WHERE object = @id AND panel = @panel')
+
+    if (mode !== 'split') {
+      original.run({ id, name, folder, aliases: flattenAliases })
+      if (mode === 'flatten') {
+        entriesTo.run({ id, to: id, panel: parts[0].panel })
+        anchorsToPlain.run({ id, to: id, panel: parts[0].panel })
+      }
+      return
+    }
+
+    const renamed = parts.find(p => p.objectId === id)
+    if (renamed) original.run({ id, name: renamed.name, folder: renamed.folder, aliases: renamed.aliases })
+    else original.run({ id, name, folder, aliases })
+
+    // New objects sit right after the original in the list.
+    const fresh = parts.filter(p => p.objectId === null)
+    db.prepare('UPDATE ap_object SET priority = priority + @n WHERE priority > @p').run({ n: fresh.length, p: obj.priority })
+    const insert = db.prepare(`
+      INSERT INTO ap_object (name, type, position_json, comment, active, aliases, priority, folder, mosaic_rows, mosaic_cols, mosaic_panels)
+      SELECT @name, type, position_json, comment, active, @aliases, @priority, @folder, 1, 1, NULL FROM ap_object WHERE id = @id
+    `)
+    fresh.forEach((part, i) => {
+      part.objectId = Number(insert.run({ id, name: part.name, aliases: part.aliases, folder: part.folder, priority: obj.priority + 1 + i }).lastInsertRowid)
+    })
+
+    // Each new object gets a copy of every plan — the targets were per panel
+    // already — and its entries' plan links follow them to the copy.
+    const plans = db.prepare('SELECT id, name, active, equipment FROM ap_plan WHERE object = @id ORDER BY id').all({ id }) as { id: number; name: string; active: number; equipment: number | null }[]
+    const insertPlan = db.prepare('INSERT INTO ap_plan (object, name, active, equipment) VALUES (@object, @name, @active, @equipment)')
+    const copyDetails = db.prepare('INSERT INTO ap_plan_details (planid, filter, duration) SELECT @to, filter, duration FROM ap_plan_details WHERE planid = @from')
+    const moveLinks = db.prepare(`
+      UPDATE ap_plan_session SET planid = @to
+      WHERE planid = @from AND session IN (SELECT id FROM ap_object_session WHERE object = @id AND panel = @panel)
+    `)
+
+    for (const part of parts) {
+      const to = part.objectId!
+      if (to !== id) {
+        for (const plan of plans) {
+          const planId = Number(insertPlan.run({ object: to, name: plan.name, active: plan.active, equipment: plan.equipment }).lastInsertRowid)
+          copyDetails.run({ to: planId, from: plan.id })
+          moveLinks.run({ to: planId, from: plan.id, id, panel: part.panel })
+        }
+      }
+      // Links first: they find the entries by the panel this clears.
+      entriesTo.run({ id, to, panel: part.panel })
+      anchorsToPlain.run({ id, to, panel: part.panel })
+    }
+  })()
+  return result
 }
 
 // Innermost first: with foreign keys on, anything left pointing at a row makes

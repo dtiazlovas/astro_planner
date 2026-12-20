@@ -12,7 +12,7 @@ import {
 import { analyzeFitsFiles } from '../utils/fitsAnalysis'
 import { groupRecords, ensureAnchor, toAnchorMap, medianOf, scaleBy, anchorKeyOf, type AnchorMap } from '../utils/psfsw'
 import type { FitsAnalysis } from '../utils/fits'
-import { ensureImagesFolderAccess, copyFilesToObjectFolders, removeSupersededCopies, pickSourceFolder, isInsideImagesFolder, deleteFilesFromDirectory, type CopyItem } from '../utils/imagesFolder'
+import { ensureImagesFolderAccess, copyFilesToObjectFolders, removeSupersededCopies, pickSourceFolder, isInsideImagesFolder, deleteFilesFromDirectory, suggestObjectFolder, type CopyItem } from '../utils/imagesFolder'
 import type { ApObject, ApObjectType, ApFilter, ApExposure, ApSession, ApPlan } from '../types'
 import { useEquipment } from '../context/EquipmentContext'
 import SnrChart, { type SnrPoint } from '../components/SnrChart'
@@ -159,6 +159,9 @@ function buildPreview(
 
       const warnings: string[] = []
       if (!obj) warnings.push(`Object "${target}" not found`)
+      // Recording subs that are never copied leaves them marked imported while
+      // the capture folder holds the only copy — so no folder, no import.
+      else if (!obj.folder?.trim()) warnings.push(`${obj.name} has no folder`)
       if (!filt) warnings.push(`Filter "${filterStr}" not found`)
       if (!exp) warnings.push(`Exposure ${duration}s not found`)
       for (const w of warnings) allWarnings.push(w)
@@ -170,7 +173,7 @@ function buildPreview(
         duration, exposureId: exp?.id ?? null,
         frames: groupFiles.length,
         fileNames: groupFiles.map(f => f.rawName),
-        canImport: !!(obj && filt && exp),
+        canImport: !!(obj?.folder?.trim() && filt && exp),
         warning: warnings.length ? warnings.join('; ') : null,
       })
     }
@@ -209,6 +212,8 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
   // Files in the batch that replace an earlier import of the same name. Nothing
   // happens to their old records or copies until Import is pressed.
   const [reimportNames, setReimportNames] = useState<Set<string>>(new Set())
+  // Object id → the folder typed for a matched object that has none yet.
+  const [folderDrafts, setFolderDrafts] = useState<Record<number, string>>({})
   const [confirmReimport, setConfirmReimport] = useState(false)
   const [preview, setPreview] = useState<ImportSession[] | null>(null)
   const [warnings, setWarnings] = useState<string[]>([])
@@ -428,6 +433,23 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
     applyPreview(rawFiles, objects, filters, newOvr, filterOverrides)
   }
 
+  // Gives a matched object with no folder one, so its entries can import.
+  const handleSetFolder = async (objectId: number, target: string) => {
+    const folder = (folderDrafts[objectId] ?? suggestObjectFolder(target)).trim()
+    if (!folder) return
+    setResolvingTarget(target)
+    try {
+      const updated = await updateObject(objectId, { folder })
+      const newObjects = objects.map(o => o.id === objectId ? updated : o)
+      setObjects(newObjects)
+      applyPreview(rawFiles, newObjects, filters, targetOverrides, filterOverrides)
+    } catch {
+      setError(`Failed to set a folder for "${target}"`)
+    } finally {
+      setResolvingTarget(null)
+    }
+  }
+
   const handleAddAlias = async (target: string) => {
     const objectId = Number(targetAliasTo[target])
     if (!objectId) return
@@ -453,7 +475,8 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
       aliases: target,
       position_json: '',
       active: true,
-      folder: '',
+      // Prefilled like the alias: an object with no folder can't be imported to.
+      folder: suggestObjectFolder(target),
       comment: '',
     })
     setCreateDialogMosaic(PLAIN_MOSAIC)
@@ -461,7 +484,7 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
   }
 
   const handleCreateDialogSubmit = async () => {
-    if (!createDialogForm.name.trim() || mosaicProblem(createDialogMosaic)) return
+    if (!createDialogForm.name.trim() || !createDialogForm.folder.trim() || mosaicProblem(createDialogMosaic)) return
     setCreateDialogSubmitting(true)
     try {
       const created = await createObject({
@@ -848,7 +871,13 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
     let copyWarning: string | null = null
     if (wantsCopy) {
       imagesDir = await ensureImagesFolderAccess()
-      if (!imagesDir) copyWarning = 'Images folder not accessible — no files were copied. Choose it in Settings and grant access.'
+      // Stop before anything is recorded: subs marked imported but never copied
+      // are the ones that end up deleted from the capture folder.
+      if (!imagesDir) {
+        setError('Images folder not accessible — nothing was imported. Choose it in Settings and grant access, then import again.')
+        setImporting(false)
+        return
+      }
     }
 
     // Reimports that this import will actually record. Their old records go
@@ -1387,6 +1416,8 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
 
                   {matchedTargets.map(target => {
                     const entry = preview.flatMap(s => s.entries).find(e => e.target === target)!
+                    const obj = objects.find(o => o.id === entry.objectId)
+                    const needsFolder = !!obj && !obj.folder?.trim()
                     return (
                       <div key={target} className="unresolved-row">
                         <code className="inline-code unresolved-row__name">{target}</code>
@@ -1397,6 +1428,19 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
                             onChange={e => handleOverride(target, e.target.value)}>
                             {objects.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
                           </select>
+                          {needsFolder && (
+                            <>
+                              <span className="status-warn">no folder — not imported</span>
+                              <input value={folderDrafts[obj.id] ?? suggestObjectFolder(target)} spellCheck={false}
+                                onChange={e => setFolderDrafts(m => ({ ...m, [obj.id]: e.target.value }))}
+                                aria-label={`Folder for ${obj.name}`} style={{ width: '10rem' }} />
+                              <button className="btn btn-sm"
+                                disabled={!(folderDrafts[obj.id] ?? suggestObjectFolder(target)).trim() || resolvingTarget === target}
+                                onClick={() => handleSetFolder(obj.id, target)}>
+                                {resolvingTarget === target ? '…' : 'Set folder'}
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     )
@@ -1672,10 +1716,10 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
                   placeholder="e.g. M31;Andromeda Galaxy" />
               </div>
               <div className="form-field">
-                <label>Folder</label>
+                <label>Folder <span className="cell-muted" style={{ fontWeight: 400, fontSize: '0.8rem' }}>(required — subs are copied here)</span></label>
                 <input value={createDialogForm.folder}
                   onChange={e => setCreateDialogForm(f => ({ ...f, folder: e.target.value }))}
-                  placeholder="e.g. M31" spellCheck={false} />
+                  placeholder="e.g. M31" spellCheck={false} required />
               </div>
               <div className="form-field">
                 <label>Position</label>
@@ -1705,7 +1749,7 @@ export default function ImportPanel({ onImported, onClose, selectRequest = 0, se
               </div>
               <div className="form-actions">
                 <button type="submit" className="btn btn-primary"
-                  disabled={createDialogSubmitting || !createDialogForm.name.trim() || !!mosaicProblem(createDialogMosaic)}>
+                  disabled={createDialogSubmitting || !createDialogForm.name.trim() || !createDialogForm.folder.trim() || !!mosaicProblem(createDialogMosaic)}>
                   {createDialogSubmitting ? 'Creating…' : 'Create'}
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={() => setCreateDialog(null)}>Cancel</button>

@@ -58,6 +58,22 @@ export interface PlanProgressItem {
   panels?: PanelProgress[]
 }
 
+/** One object a mosaic turns into when its layout is removed. */
+export interface MosaicSplitPart {
+  panel: string
+  objectId: number | null   // null in a dry run for an object not yet created
+  name: string
+  folder: string | null
+  aliases: string | null
+  entries: number
+}
+export interface MosaicSplitResult {
+  mode: 'plain' | 'flatten' | 'split'
+  keepsOriginal: boolean
+  unpanelledEntries: number
+  parts: MosaicSplitPart[]
+}
+
 // `priority` is server-assigned on create (new objects go to the end of the ordering);
 // the mosaic layout defaults to 1×1 when left out.
 export type CreateApObjectDto =
