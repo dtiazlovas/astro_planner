@@ -22,6 +22,10 @@ const jsonWithError = async <T>(res: Response): Promise<T> => {
 const eqQuery = (equipment?: number | null, lead = '?'): string =>
   equipment != null ? `${lead}equipment=${equipment}` : ''
 
+/** Whether the server refuses writes. */
+export const getMode = (): Promise<{ readOnly: boolean }> =>
+  fetch(`${BASE}/mode`).then(json<{ readOnly: boolean }>)
+
 export const getObjectTypes = (): Promise<ApObjectType[]> =>
   fetch(`${BASE}/object-types`).then(json<ApObjectType[]>)
 

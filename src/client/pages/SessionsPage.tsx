@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment } from 'react'
 import { getSessions, createSession, updateSession, deleteSession } from '../api'
 import type { ApSession } from '../types'
 import { useEquipment } from '../context/EquipmentContext'
+import { useReadOnly } from '../context/ReadOnlyContext'
 import NavIcon from '../components/NavIcons'
 import SessionContentsPanel from './SessionContentsPanel'
 import ImportPanel from './ImportPanel'
@@ -35,6 +36,7 @@ interface Props {
 
 export default function SessionsPage({ importRequest = 0 }: Props) {
   const { activeId, equipment } = useEquipment()
+  const readOnly = useReadOnly()
   const [sessions, setSessions] = useState<ApSession[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -183,15 +185,19 @@ export default function SessionsPage({ importRequest = 0 }: Props) {
           {selectedIds.size > 0 && (
             <button className="btn btn-ghost" onClick={() => setSelectedIds(new Set())}>Collapse all</button>
           )}
-          <button className="btn btn-primary" onClick={openAdd}>+ Add Session</button>
-          <button className="btn btn-contents" onClick={() => openImport('files')}>Import files</button>
-          <button className="btn btn-contents" onClick={() => openImport('folder')}>Import folder</button>
+          {!readOnly && (
+            <>
+              <button className="btn btn-primary" onClick={openAdd}>+ Add Session</button>
+              <button className="btn btn-contents" onClick={() => openImport('files')}>Import files</button>
+              <button className="btn btn-contents" onClick={() => openImport('folder')}>Import folder</button>
+            </>
+          )}
         </div>
       </div>
 
       {error && <div className="error-banner">{error}</div>}
 
-      {showImport && (
+      {!readOnly && showImport && (
         <ImportPanel
           selectRequest={selectRequest}
           selectFolderRequest={selectFolderRequest}
@@ -206,7 +212,7 @@ export default function SessionsPage({ importRequest = 0 }: Props) {
       {loading ? (
         <p className="state-msg">Loading…</p>
       ) : sessions.length === 0 ? (
-        <p className="state-msg">No sessions yet — add one with “+ Add Session”.</p>
+        <p className="state-msg">{readOnly ? 'No sessions yet.' : 'No sessions yet — add one with “+ Add Session”.'}</p>
       ) : (
         <div className="table-wrap">
           <table className="data-table data-table--cards data-table--sessions">
@@ -241,10 +247,12 @@ export default function SessionsPage({ importRequest = 0 }: Props) {
                     <td className="cell-time" data-label="Content">{fmtCalcDuration(Number(ses.calculated_seconds))}</td>
                     <td className="cell-muted cell-session-comment">{ses.comment ?? '—'}</td>
                     <td className="cell-action">
-                      <div className="row-actions">
-                        <button className="btn-icon btn-edit" onClick={e => { e.stopPropagation(); openEdit(ses) }} title="Edit">✎</button>
-                        <button className="btn-icon btn-danger" onClick={e => { e.stopPropagation(); setConfirmingId(ses.id) }} title="Delete">✕</button>
-                      </div>
+                      {!readOnly && (
+                        <div className="row-actions">
+                          <button className="btn-icon btn-edit" onClick={e => { e.stopPropagation(); openEdit(ses) }} title="Edit">✎</button>
+                          <button className="btn-icon btn-danger" onClick={e => { e.stopPropagation(); setConfirmingId(ses.id) }} title="Delete">✕</button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                   {selectedIds.has(ses.id) && (

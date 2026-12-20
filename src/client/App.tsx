@@ -7,6 +7,7 @@ import SettingsPage from './pages/SettingsPage'
 import NavIcon from './components/NavIcons'
 import TotalsBar, { TotalsSummary } from './components/TotalsBar'
 import { useEquipment } from './context/EquipmentContext'
+import { useReadOnly } from './context/ReadOnlyContext'
 import './index.css'
 
 type Page = 'objects' | 'sessions' | 'calendar' | 'equipment' | 'settings'
@@ -33,6 +34,7 @@ function RigSelector() {
 }
 
 export default function App() {
+  const readOnly = useReadOnly()
   const [page, setPage] = useState<Page>('objects')
   // Import has no page of its own: the nav entry lands on Sessions with the
   // import panel open and its file picker already up. Counted rather than
@@ -52,7 +54,7 @@ export default function App() {
           and only the per-filter breakdown stays in the bar. */}
       <aside className="app-side">
         <div className="app-side__brand">
-          <h1>Astro Logger</h1>
+          <h1>Astro Logger{readOnly && <span className="read-only-badge" title="This deployment can't change anything — import, edit and cull from the self-hosted app">read-only</span>}</h1>
           <div className="app-side__rig">
             <TotalsSummary refreshKey={page} />
             <RigSelector />
@@ -65,12 +67,14 @@ export default function App() {
           {/* aria-label on every entry, not just for show: on a phone the labels
               are hidden and the icon alone is what's left, and a hidden label
               contributes nothing to an accessible name. */}
-          <button className="nav-link nav-link--import" onClick={requestImport} aria-label="Import files" title="Import files">
-            <NavIcon name="import" />
-            {/* Nested so the top bar can drop "files" on its own — the space
-                belongs to the word it precedes. */}
-            <span className="nav-link__label">Import<span className="nav-link__word"> files</span></span>
-          </button>
+          {!readOnly && (
+            <button className="nav-link nav-link--import" onClick={requestImport} aria-label="Import files" title="Import files">
+              <NavIcon name="import" />
+              {/* Nested so the top bar can drop "files" on its own — the space
+                  belongs to the word it precedes. */}
+              <span className="nav-link__label">Import<span className="nav-link__word"> files</span></span>
+            </button>
+          )}
           {PAGES.map(p => {
             const label = p.charAt(0).toUpperCase() + p.slice(1)
             return (
@@ -87,7 +91,7 @@ export default function App() {
       <div className="app-body">
         <main className="app-main">
           {page === 'objects' && <ObjectsPage />}
-          {page === 'sessions' && <SessionsPage importRequest={importRequest} />}
+          {page === 'sessions' && <SessionsPage importRequest={readOnly ? 0 : importRequest} />}
           {page === 'calendar' && <CalendarPage />}
           {page === 'equipment' && <EquipmentPage />}
           {page === 'settings' && <SettingsPage />}

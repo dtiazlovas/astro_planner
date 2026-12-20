@@ -201,6 +201,23 @@ body {
   white-space: nowrap;
 }
 
+/* Inside the gradient-clipped h1, so it has to put its own fill back. */
+.read-only-badge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.4rem;
+  vertical-align: middle;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  -webkit-text-fill-color: #fbbf24;
+  color: #fbbf24;
+  background: #422006;
+  border: 1px solid #854d0e;
+  border-radius: 4px;
+}
+
 /* Ordered after the totals strip, which follows it in the DOM: as a top bar
    the tabs want to sit directly above the content they switch, leaving the
    strip with the header block whose Σ it breaks down. `order` rather than a

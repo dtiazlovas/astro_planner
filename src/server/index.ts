@@ -3,10 +3,13 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
-import { createApiApp } from './api.js'
+import { createApiApp, envFlag } from './api.js'
 import { closeDatabaseConnection, flushDatabaseToBlob, initDatabase } from './db.js'
 
-const app = createApiApp()
+// Self-hosted is where imports and culls happen, so writes are on unless
+// READ_ONLY says otherwise.
+const readOnly = envFlag('READ_ONLY', false)
+const app = createApiApp({ readOnly })
 const PORT = process.env.PORT ?? 5000
 // All interfaces, so the app is reachable from a phone on the network or from
 // outside a container. HOST is where a loopback-only bind would go.
@@ -58,7 +61,7 @@ const startServer = async (): Promise<void> => {
     await mountClient(server)
 
     server.listen(Number(PORT), HOST, () => {
-      console.log(`Astro Logger on http://localhost:${PORT}${isProduction ? '' : '  (dev — HMR on)'}`)
+      console.log(`Astro Logger on http://localhost:${PORT}${isProduction ? '' : '  (dev — HMR on)'}${readOnly ? '  (read-only)' : ''}`)
     })
   } catch (error) {
     console.error('Failed to start', error)

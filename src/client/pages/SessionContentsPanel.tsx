@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { getObjectSessions, createObjectSession, updateObjectSession, deleteObjectSession, getObjects, getExposures, getFilters, getPlans, setPlanSession, deletePlanSession } from '../api'
 import type { ApObjectSession, ApObject, ApExposure, ApFilter, ApSession, ApPlan } from '../types'
 import FilterBadge from '../components/FilterBadge'
+import { useReadOnly } from '../context/ReadOnlyContext'
 
 const emptyForm = { objectId: '', exposureId: '', filterId: '', frames: '1', planId: '', panel: '' }
 
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export default function SessionContentsPanel({ session, onClose, onDurationChange }: Props) {
+  const readOnly = useReadOnly()
   const [entries, setEntries] = useState<ApObjectSession[]>([])
   const [objects, setObjects] = useState<ApObject[]>([])
   const [exposures, setExposures] = useState<ApExposure[]>([])
@@ -186,10 +188,12 @@ export default function SessionContentsPanel({ session, onClose, onDurationChang
           )}
         </div>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button className={`btn ${showAddForm || editingId !== null ? 'btn-ghost' : 'btn-primary'}`}
-            onClick={() => { setShowAddForm(v => !v); if (editingId !== null) handleCancel() }}>
-            {showAddForm || editingId !== null ? 'Cancel' : '+ Add'}
-          </button>
+          {!readOnly && (
+            <button className={`btn ${showAddForm || editingId !== null ? 'btn-ghost' : 'btn-primary'}`}
+              onClick={() => { setShowAddForm(v => !v); if (editingId !== null) handleCancel() }}>
+              {showAddForm || editingId !== null ? 'Cancel' : '+ Add'}
+            </button>
+          )}
           <button className="btn btn-ghost" onClick={onClose}>Close</button>
         </div>
       </div>
@@ -296,7 +300,7 @@ export default function SessionContentsPanel({ session, onClose, onDurationChang
                         : '—'}
                     </td>
                     <td className="cell-action">
-                      {confirmingId === entry.id ? (
+                      {readOnly ? null : confirmingId === entry.id ? (
                         <div className="row-actions">
                           <button className="btn-icon btn-danger" onClick={() => handleDelete(entry.id)} disabled={deletingId === entry.id}>
                             {deletingId === entry.id ? '…' : 'Yes'}

@@ -86,13 +86,40 @@ const backupAfterWriting: express.RequestHandler = (req, res, next) => {
   next()
 }
 
-export const createApiApp = (): express.Express => {
+/**
+ * A boolean environment flag. Unset or unrecognised gives `fallback`, so each
+ * entrypoint picks its own default: a public deployment starts read-only, a
+ * self-hosted one doesn't.
+ */
+export const envFlag = (name: string, fallback: boolean): boolean => {
+  const v = process.env[name]?.trim().toLowerCase()
+  if (v === '1' || v === 'true' || v === 'yes' || v === 'on') return true
+  if (v === '0' || v === 'false' || v === 'no' || v === 'off') return false
+  return fallback
+}
+
+export interface ApiOptions {
+  /** Refuse every write. The client asks `/api/mode` and hides what would write. */
+  readOnly?: boolean
+}
+
+export const createApiApp = ({ readOnly = false }: ApiOptions = {}): express.Express => {
   const app = express()
 
   // Auth first, so an unauthenticated request can't make the process parse a
   // body or download the database. Pathless, so the client document is behind it
   // too and the browser prompts on the first page load. (No CORS: same origin.)
   app.use(requireAuth)
+  // Before the body parser and the blob middlewares: a refused write must not
+  // parse a body, download the database or upload it. The client hides what
+  // would write, but this is what actually enforces it.
+  if (readOnly) {
+    app.use('/api', (req, res, next) => {
+      if (READ_METHODS.has(req.method)) return next()
+      res.status(403).json({ error: 'This deployment is read-only' })
+    })
+  }
+  app.get('/api/mode', (_req, res) => { res.json({ readOnly }) })
   app.use(express.json())
   app.use(revalidateBeforeHandling)
   app.use(snapshotBeforeResponding)

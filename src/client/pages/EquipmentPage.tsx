@@ -2,6 +2,7 @@ import { useState, useEffect, FormEvent } from 'react'
 import { getEquipment, createEquipment, updateEquipment, deleteEquipment } from '../api'
 import type { ApEquipment, CreateApEquipmentDto } from '../types'
 import { useEquipment } from '../context/EquipmentContext'
+import { useReadOnly } from '../context/ReadOnlyContext'
 import NavIcon from '../components/NavIcons'
 
 interface SensorPreset {
@@ -54,6 +55,7 @@ const effectiveFocal = (eq: { focal_length: number; focal_ratio: number; reducer
 
 export default function EquipmentPage() {
   const { refresh: refreshRigs } = useEquipment()
+  const readOnly = useReadOnly()
   const [equipment, setEquipment] = useState<ApEquipment[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -145,10 +147,12 @@ export default function EquipmentPage() {
     <div className="objects-page">
       <div className="page-header">
         <h2><NavIcon name="equipment" className="page-header__icon" />Equipment</h2>
-        <button className={`btn ${showForm && editingId === null ? 'btn-ghost' : 'btn-primary'}`}
-          onClick={showForm && editingId === null ? handleCancel : openAdd}>
-          {showForm && editingId === null ? 'Cancel' : '+ Add Equipment'}
-        </button>
+        {!readOnly && (
+          <button className={`btn ${showForm && editingId === null ? 'btn-ghost' : 'btn-primary'}`}
+            onClick={showForm && editingId === null ? handleCancel : openAdd}>
+            {showForm && editingId === null ? 'Cancel' : '+ Add Equipment'}
+          </button>
+        )}
       </div>
 
       {error && <div className="error-banner">{error}</div>}
@@ -219,7 +223,7 @@ export default function EquipmentPage() {
       {loading ? (
         <p className="state-msg">Loading…</p>
       ) : equipment.length === 0 ? (
-        <p className="state-msg">No equipment yet — add one above.</p>
+        <p className="state-msg">{readOnly ? 'No equipment yet.' : 'No equipment yet — add one above.'}</p>
       ) : (
         <div className="table-wrap">
           {/* Seven columns is a rig spec sheet, not something a phone can hold
@@ -246,10 +250,12 @@ export default function EquipmentPage() {
                   <td className="cell-muted cell-eq-binning">Bin {eq.binning}</td>
                   <td className="cell-time cell-eq-scale" data-label="Image scale">{imageScale(eq)}</td>
                   <td className="cell-action">
-                    <div className="row-actions">
-                      <button className="btn-icon btn-edit" onClick={() => openEdit(eq)} title="Edit">✎</button>
-                      <button className="btn-icon btn-danger" onClick={() => setConfirmingId(eq.id)} title="Delete">✕</button>
-                    </div>
+                    {!readOnly && (
+                      <div className="row-actions">
+                        <button className="btn-icon btn-edit" onClick={() => openEdit(eq)} title="Edit">✎</button>
+                        <button className="btn-icon btn-danger" onClick={() => setConfirmingId(eq.id)} title="Delete">✕</button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

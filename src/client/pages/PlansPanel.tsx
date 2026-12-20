@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment } from 'react'
 import { getPlans, createPlan, updatePlan, deletePlan, getPlanDetails, createPlanDetail, updatePlanDetail, deletePlanDetail, getFilters } from '../api'
 import type { ApPlan, ApPlanDetail, ApFilter } from '../types'
 import { useEquipment } from '../context/EquipmentContext'
+import { useReadOnly } from '../context/ReadOnlyContext'
 import FilterBadge from '../components/FilterBadge'
 
 const emptyPlanForm = { name: '', active: true, equipment: '' }
@@ -26,6 +27,7 @@ interface Props {
 
 export default function PlansPanel({ objectId, objectName, mosaicPanels, onClose, onActivePlanChange }: Props) {
   const { activeId, equipment } = useEquipment()
+  const readOnly = useReadOnly()
   const [plans, setPlans] = useState<ApPlan[]>([])
   const [filters, setFilters] = useState<ApFilter[]>([])
   const [loading, setLoading] = useState(true)
@@ -211,14 +213,16 @@ export default function PlansPanel({ objectId, objectName, mosaicPanels, onClose
       <div className="contents-panel__header">
         <span className="contents-panel__title">{objectName} — Plans</span>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button
-            className={`btn ${showPlanForm ? 'btn-ghost' : 'btn-primary'}`}
-            onClick={() => {
-              if (showPlanForm) handleCancelPlan()
-              else { setShowPlanForm(true); setEditingPlanId(null); setPlanForm({ ...emptyPlanForm, equipment: activeId != null ? String(activeId) : '' }) }
-            }}>
-            {showPlanForm ? 'Cancel' : '+ Add Plan'}
-          </button>
+          {!readOnly && (
+            <button
+              className={`btn ${showPlanForm ? 'btn-ghost' : 'btn-primary'}`}
+              onClick={() => {
+                if (showPlanForm) handleCancelPlan()
+                else { setShowPlanForm(true); setEditingPlanId(null); setPlanForm({ ...emptyPlanForm, equipment: activeId != null ? String(activeId) : '' }) }
+              }}>
+              {showPlanForm ? 'Cancel' : '+ Add Plan'}
+            </button>
+          )}
           <button className="btn btn-ghost" onClick={onClose}>Close</button>
         </div>
       </div>
@@ -281,7 +285,7 @@ export default function PlansPanel({ objectId, objectName, mosaicPanels, onClose
                     <td className="cell-name">{plan.name}</td>
                     <td>
                       <button className={`toggle ${plan.active ? 'toggle--on' : ''}`}
-                        onClick={() => handleToggleActive(plan)}
+                        onClick={() => handleToggleActive(plan)} disabled={readOnly}
                         title={plan.active ? 'Active' : 'Inactive'} />
                     </td>
                     <td>
@@ -300,7 +304,7 @@ export default function PlansPanel({ objectId, objectName, mosaicPanels, onClose
                       </button>
                     </td>
                     <td className="cell-action">
-                      {confirmingPlanId === plan.id ? (
+                      {readOnly ? null : confirmingPlanId === plan.id ? (
                         <div className="row-actions">
                           <button className="btn-icon btn-danger"
                             onClick={() => handleDeletePlan(plan.id)}
@@ -335,14 +339,16 @@ export default function PlansPanel({ objectId, objectName, mosaicPanels, onClose
                                 )
                               })()}
                             </span>
-                            <button
-                              className={`btn btn-sm ${addingDetailFor === plan.id && editingDetailId === null ? 'btn-ghost' : 'btn-primary'}`}
-                              onClick={() => {
-                                if (addingDetailFor === plan.id && editingDetailId === null) handleCancelDetail()
-                                else { setAddingDetailFor(plan.id); setEditingDetailId(null); setDetailForm(emptyDetailForm) }
-                              }}>
-                              {addingDetailFor === plan.id && editingDetailId === null ? 'Cancel' : '+ Add target'}
-                            </button>
+                            {!readOnly && (
+                              <button
+                                className={`btn btn-sm ${addingDetailFor === plan.id && editingDetailId === null ? 'btn-ghost' : 'btn-primary'}`}
+                                onClick={() => {
+                                  if (addingDetailFor === plan.id && editingDetailId === null) handleCancelDetail()
+                                  else { setAddingDetailFor(plan.id); setEditingDetailId(null); setDetailForm(emptyDetailForm) }
+                                }}>
+                                {addingDetailFor === plan.id && editingDetailId === null ? 'Cancel' : '+ Add target'}
+                              </button>
+                            )}
                           </div>
 
                           {addingDetailFor === plan.id && (
@@ -392,7 +398,7 @@ export default function PlansPanel({ objectId, objectName, mosaicPanels, onClose
                                     <td><FilterBadge name={filterName(detail.filter)} /></td>
                                     <td className="cell-time">{fmtDuration(detail.duration)}</td>
                                     <td className="cell-action">
-                                      {confirmingDetailId === detail.id ? (
+                                      {readOnly ? null : confirmingDetailId === detail.id ? (
                                         <div className="row-actions">
                                           <button className="btn-icon btn-danger"
                                             onClick={() => handleDeleteDetail(plan.id, detail.id)}

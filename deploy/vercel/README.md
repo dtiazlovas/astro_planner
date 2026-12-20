@@ -14,6 +14,16 @@ One more entry point lives outside this folder: `scripts/blob-upload.js`
 backup task wrote — up to the store. It sits with the other backup scripts
 because that folder is what it reads, and it is plain JS to match them.
 
+## Read-only by default
+
+A deployment here starts **read-only**: every `POST`/`PUT`/`DELETE` under `/api`
+gets a 403, and the client asks `/api/mode` and hides import, edit, sync and cull.
+It is for looking at the log from anywhere. Imports and culls need the images
+folder, which is on the machine that self-hosts.
+
+To allow writes, set `READ_ONLY=false` in the Vercel dashboard. A self-hosted
+server is the other way round: writable unless `READ_ONLY=true`.
+
 ## Two files that can't live here
 
 Vercel finds both by filesystem convention at the deployment root, and neither

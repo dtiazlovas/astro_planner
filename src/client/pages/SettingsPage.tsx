@@ -7,6 +7,7 @@ import { fetchLatitude, saveLatitude, DEFAULT_LATITUDE } from '../utils/astro'
 import { cacheStats, clearCache, formatBytes, CACHE_CAP_BYTES } from '../utils/previewCache'
 import LatitudePicker from '../components/LatitudePicker'
 import NavIcon from '../components/NavIcons'
+import { useReadOnly } from '../context/ReadOnlyContext'
 
 const emptyFilterForm = { name: '', aliases: '', folder: '' }
 
@@ -19,6 +20,7 @@ const FIELD_LABELS: Record<PatternFieldKind, string> = {
 }
 
 export default function SettingsPage() {
+  const readOnly = useReadOnly()
   const [patterns, setPatterns] = useState<string[]>([DEFAULT_PATTERN])
   const [saving, setSaving] = useState(false)
   const [test, setTest] = useState('')
@@ -196,8 +198,14 @@ export default function SettingsPage() {
         <h2><NavIcon name="settings" className="page-header__icon" />Settings</h2>
       </div>
 
-      {/* ── Images Folder ── */}
-      <div className="settings-card">
+      {readOnly && (
+        <p className="cell-muted" style={{ fontSize: '0.85rem', marginBottom: '1rem' }}>
+          This deployment is read-only: settings are shown as they are, and change only in the self-hosted app.
+        </p>
+      )}
+
+      {/* ── Images Folder ── only for copying imports, which read-only can't do. */}
+      {!readOnly && <div className="settings-card">
         <p className="settings-card__title">Images Folder</p>
         <p className="cell-muted" style={{ fontSize: '0.85rem', marginBottom: '1rem' }}>
           Folder where imported frames are copied, organized into object/filter subfolders.
@@ -244,7 +252,7 @@ export default function SettingsPage() {
         {imagesFolderError && (
           <div className="error-banner" style={{ marginTop: '0.75rem' }}>{imagesFolderError}</div>
         )}
-      </div>
+      </div>}
 
       {/* ── Blink preview cache ── */}
       <div className="settings-card">
@@ -282,14 +290,14 @@ export default function SettingsPage() {
       <div className="settings-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
           <p className="settings-card__title" style={{ margin: 0 }}>Filters</p>
-          {!showFilterForm && (
+          {!readOnly && !showFilterForm && (
             <button className="btn btn-primary" onClick={openAddFilter}>+ Add Filter</button>
           )}
         </div>
 
         {filterError && <div className="error-banner">{filterError}</div>}
 
-        {showFilterForm && (
+        {!readOnly && showFilterForm && (
           <form onSubmit={handleFilterSubmit} className="inline-form" style={{ marginBottom: '1rem' }}>
             <div className="form-field">
               <label>Name</label>
@@ -348,7 +356,7 @@ export default function SettingsPage() {
                       {f.folder ?? '—'}
                     </td>
                     <td className="cell-actions">
-                      {confirmingFilterId === f.id ? (
+                      {readOnly ? null : confirmingFilterId === f.id ? (
                         <>
                           <span className="cell-muted" style={{ fontSize: '0.85rem' }}>Delete?</span>
                           <button className="btn btn-danger"
@@ -379,11 +387,13 @@ export default function SettingsPage() {
           <p className="settings-card__title" style={{ margin: 0 }}>
             Filename Patterns {saving && <span className="cell-muted" style={{ fontWeight: 400, fontSize: '0.8rem' }}> saving…</span>}
           </p>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button className="btn btn-primary" onClick={() => patternFileRef.current?.click()}>📄 From a file…</button>
-            <button className="btn btn-ghost" onClick={addPattern}>+ Add Pattern</button>
-            <button className="btn btn-ghost" onClick={resetPatterns}>Reset</button>
-          </div>
+          {!readOnly && (
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button className="btn btn-primary" onClick={() => patternFileRef.current?.click()}>📄 From a file…</button>
+              <button className="btn btn-ghost" onClick={addPattern}>+ Add Pattern</button>
+              <button className="btn btn-ghost" onClick={resetPatterns}>Reset</button>
+            </div>
+          )}
         </div>
         <p className="cell-muted" style={{ fontSize: '0.85rem', marginBottom: '1rem' }}>
           A file must match at least one pattern to be imported.
@@ -398,7 +408,7 @@ export default function SettingsPage() {
 
         {inferError && <div className="error-banner">{inferError}</div>}
 
-        {inference && (
+        {!readOnly && inference && (
           <div className="pattern-infer">
             <div className="pattern-infer__head">
               <code className="pattern-infer__file">{inference.fileName}</code>
@@ -463,10 +473,12 @@ export default function SettingsPage() {
         {patterns.map((p, idx) => (
           <div key={idx} className="form-field" style={{ marginBottom: '0.75rem' }}>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input value={p} onChange={e => handlePatternChange(idx, e.target.value)}
+              <input value={p} onChange={e => handlePatternChange(idx, e.target.value)} readOnly={readOnly}
                 style={{ fontFamily: 'monospace', fontSize: '0.85rem', flex: 1 }} spellCheck={false} />
-              <button className="btn btn-danger" disabled={patterns.length <= 1}
-                onClick={() => removePattern(idx)}>✕</button>
+              {!readOnly && (
+                <button className="btn btn-danger" disabled={patterns.length <= 1}
+                  onClick={() => removePattern(idx)}>✕</button>
+              )}
             </div>
           </div>
         ))}
@@ -488,11 +500,15 @@ export default function SettingsPage() {
           Observer latitude used to compute astronomical darkness (Sun below −18°) on the Calendar.
           Drag the line on the map or type degrees below. Longitude isn't needed — it doesn't affect the length of darkness.
         </p>
-        <LatitudePicker
-          value={latitude}
-          onChange={setLatitude}
-          onCommit={lat => { saveLatitude(lat).catch(() => {}) }}
-        />
+        {readOnly ? (
+          <p style={{ margin: 0 }}>{Math.abs(latitude).toFixed(1)}° {latitude >= 0 ? 'N' : 'S'}</p>
+        ) : (
+          <LatitudePicker
+            value={latitude}
+            onChange={setLatitude}
+            onCommit={lat => { saveLatitude(lat).catch(() => {}) }}
+          />
+        )}
       </div>
 
       {/* ── Session Grouping ── */}
@@ -509,6 +525,7 @@ export default function SettingsPage() {
               id="day-start"
               type="number" min="0" max="23"
               value={dayStartHour}
+              disabled={readOnly}
               style={{ width: '4rem' }}
               onChange={async e => {
                 const v = Math.max(0, Math.min(23, parseInt(e.target.value, 10) || 0))

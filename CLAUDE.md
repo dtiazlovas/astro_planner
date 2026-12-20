@@ -170,6 +170,10 @@ this one is load-bearing.
 - `requireAuth` is mounted pathless and ahead of the body parser and blob revalidation, so
   an unauthenticated request cannot make the process download the database or parse a
   body. Keep new middleware behind it.
+- **Read-only mode** (`createApiApp({ readOnly })`, env `READ_ONLY`): the server refuses
+  every non-GET under `/api` right after auth; the client reads `/api/mode` through
+  `useReadOnly()` and hides write controls. On by default for Vercel, off for
+  self-hosting. A new write control needs a `readOnly` check, or it only fails on click.
 - **The repo is public and the database is personal data.** `data/`, `src/data/`,
   `backups/` and `.env` are gitignored; a database reaches a deployment through
   `npm run db:push`, never through a commit. `vercel.json` is committed — secrets go in

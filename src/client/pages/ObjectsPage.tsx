@@ -15,6 +15,7 @@ import SnrChart, { type SnrPoint } from '../components/SnrChart'
 import FileListDialog from '../components/FileListDialog'
 import NavIcon from '../components/NavIcons'
 import { useEquipment } from '../context/EquipmentContext'
+import { useReadOnly } from '../context/ReadOnlyContext'
 import PlansPanel from './PlansPanel'
 import FilterBadge from '../components/FilterBadge'
 import BlinkViewer from '../components/BlinkViewer'
@@ -51,6 +52,7 @@ const NO_RESULTS: Map<string, FitsAnalysis> = new Map()
 
 export default function ObjectsPage() {
   const { activeId } = useEquipment()
+  const readOnly = useReadOnly()
   const [objects, setObjects] = useState<ApObject[]>([])
   const [types, setTypes] = useState<ApObjectType[]>([])
   const [loading, setLoading] = useState(true)
@@ -958,12 +960,14 @@ export default function ObjectsPage() {
       >
                 <div className="obj-card">
                   <div className="obj-card__head">
-                    <div
-                      className="obj-card__grip"
-                      draggable
-                      onDragStart={e => handleDragStart(e, obj.id)}
-                      title="Drag to reorder"
-                    >{Array.from({ length: 6 }).map((_, i) => <span key={i} className="obj-card__grip-dot" />)}</div>
+                    {!readOnly && (
+                      <div
+                        className="obj-card__grip"
+                        draggable
+                        onDragStart={e => handleDragStart(e, obj.id)}
+                        title="Drag to reorder"
+                      >{Array.from({ length: 6 }).map((_, i) => <span key={i} className="obj-card__grip-dot" />)}</div>
+                    )}
 
                     <div className="obj-card__id">
                       <div className="obj-card__name">{obj.name}</div>
@@ -978,8 +982,8 @@ export default function ObjectsPage() {
                       <button
                         className={`state-chip ${obj.active ? 'state-chip--on' : 'state-chip--off'}`}
                         onClick={() => handleToggleActive(obj)}
-                        disabled={togglingId === obj.id}
-                        title={obj.active ? 'Active — click to pause' : 'Paused — click to activate'}
+                        disabled={readOnly || togglingId === obj.id}
+                        title={readOnly ? (obj.active ? 'Active' : 'Paused') : obj.active ? 'Active — click to pause' : 'Paused — click to activate'}
                       >
                         <span className="state-chip__dot" />
                         {obj.active ? 'Active' : 'Paused'}
@@ -1064,7 +1068,7 @@ export default function ObjectsPage() {
                   {obj.mosaic_panels && renderMosaicGrid(obj, progress)}
                   <div className="obj-card__actions">
                     <button className="btn-icon btn-contents" onClick={() => setPlansForId(obj.id)} title="Plans">☰</button>
-                    {activePlanObjectIds.has(obj.id) && (
+                    {!readOnly && activePlanObjectIds.has(obj.id) && (
                       <button
                         className={`btn-icon btn-assign${obj.unassigned_seconds > 0 ? ' btn-assign--pending' : ''}`}
                         onClick={() => handleAssignAll(obj.id)}
@@ -1077,14 +1081,14 @@ export default function ObjectsPage() {
                         {obj.unassigned_seconds > 0 && !assigningIds.has(obj.id) && <span className="btn-assign__badge" aria-label="unassigned time" />}
                       </button>
                     )}
-                    {obj.folder && (
+                    {!readOnly && obj.folder && (
                       <button className="btn-icon btn-sync" onClick={() => handleSync(obj)} disabled={syncingId !== null}
                         title="Sync stats with files present in the object folder">
                         {syncingId === obj.id ? '…' : '⟳'}
                       </button>
                     )}
-                    <button className="btn-icon btn-edit" onClick={() => openEdit(obj)} title="Edit">✎</button>
-                    <button className="btn-icon btn-danger" onClick={() => setConfirmingId(obj.id)} title="Delete">✕</button>
+                    {!readOnly && <button className="btn-icon btn-edit" onClick={() => openEdit(obj)} title="Edit">✎</button>}
+                    {!readOnly && <button className="btn-icon btn-danger" onClick={() => setConfirmingId(obj.id)} title="Delete">✕</button>}
                   </div>
                   </div>
                 </div>
@@ -1143,7 +1147,7 @@ export default function ObjectsPage() {
           {expandedIds.size > 0 && (
             <button className="btn btn-ghost" onClick={() => { setExpandedIds(new Set()); setExpandedStats(new Map()); setFocusedFilter(new Map()) }}>Collapse all</button>
           )}
-          <button className="btn btn-primary" onClick={openAdd}>+ Add Object</button>
+          {!readOnly && <button className="btn btn-primary" onClick={openAdd}>+ Add Object</button>}
         </div>
       </div>
 
