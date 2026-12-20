@@ -446,7 +446,9 @@ export default function ObjectsPage() {
       const seedValues = anchoredValues.length
         ? anchoredValues
         : qualityFilterFiles.map(f => f.storedPsfsw).filter((v): v is number => v != null)
-      if (seedValues.length) {
+      // Read-only can't freeze a scale; a pair without one is shown against
+      // its own median, as it would be anywhere else before its first analysis.
+      if (seedValues.length && !readOnly) {
         await ensureAnchor(anchorsRef.current, syncPreview.obj.id, group.filterId, group.panel, seedValues)
         setAnchorVersion(v => v + 1)
       }
@@ -493,7 +495,8 @@ export default function ObjectsPage() {
         const items = raw
           .filter(r => r.snr != null && fileByName.get(r.fileName)?.recordName)
           .map(r => ({ filename: fileByName.get(r.fileName)!.recordName!, psfsw: r.snr, fwhm: r.fwhm }))
-        if (items.length) { try { await saveImportedAnalysis(items) } catch {} }
+        // Read-only measures for the screen only; nothing is saved.
+        if (items.length && !readOnly) { try { await saveImportedAnalysis(items) } catch {} }
       }
 
       // Marking it measured makes the button offer a re-measure next time.
@@ -1081,9 +1084,9 @@ export default function ObjectsPage() {
                         {obj.unassigned_seconds > 0 && !assigningIds.has(obj.id) && <span className="btn-assign__badge" aria-label="unassigned time" />}
                       </button>
                     )}
-                    {!readOnly && obj.folder && (
+                    {obj.folder && (
                       <button className="btn-icon btn-sync" onClick={() => handleSync(obj)} disabled={syncingId !== null}
-                        title="Sync stats with files present in the object folder">
+                        title={readOnly ? 'View subs in the object folder — quality and blink' : 'Sync stats with files present in the object folder'}>
                         {syncingId === obj.id ? '…' : '⟳'}
                       </button>
                     )}
@@ -1299,7 +1302,7 @@ export default function ObjectsPage() {
         <div className="modal-backdrop">
           <div className="modal-dialog modal-dialog--wide">
             <div className="modal-dialog__header">
-              <span className="modal-dialog__title">Sync files — {syncPreview.obj.name}</span>
+              <span className="modal-dialog__title">{readOnly ? 'Subs' : 'Sync files'} — {syncPreview.obj.name}</span>
               <button className="btn btn-ghost" onClick={closeSyncPreview}>✕</button>
             </div>
             <p className="cell-muted" style={{ margin: '0 0 0.75rem', fontSize: '0.85rem' }}>
@@ -1307,7 +1310,15 @@ export default function ObjectsPage() {
               {' · '}{syncPreview.scan.recordedCount} imported record{syncPreview.scan.recordedCount !== 1 ? 's' : ''} for this object
               {' '}<span title="Files are matched by name with the extension ignored">(extensions ignored)</span>
             </p>
-            {syncPreview.scan.changes.length === 0 && syncPreview.scan.unadjustable.length === 0 ? (
+            {/* Read-only: the differences can't be applied here, so they are
+                only counted, not laid out as changes. */}
+            {readOnly ? (
+              syncPreview.scan.changes.length > 0 || syncPreview.scan.unadjustable.length > 0 ? (
+                <p className="cell-muted" style={{ fontSize: '0.85rem', margin: 0 }}>
+                  ⚠ The log differs from the files on disk in {syncPreview.scan.changes.length + syncPreview.scan.unadjustable.length} place{syncPreview.scan.changes.length + syncPreview.scan.unadjustable.length !== 1 ? 's' : ''} — sync from the self-hosted app.
+                </p>
+              ) : null
+            ) : syncPreview.scan.changes.length === 0 && syncPreview.scan.unadjustable.length === 0 ? (
               <>
                 <p style={{ color: '#4ade80', margin: 0 }}>✓ Everything in sync — session counts match the files on disk.</p>
                 {syncPreview.scan.relinkCount > 0 && (
@@ -1375,7 +1386,7 @@ export default function ObjectsPage() {
               </>
             )}
             {/* ── Mosaic subs not yet in their panel folders ── */}
-            {(syncPreview.scan.misplaced.length > 0 || moveMsg) && (
+            {!readOnly && (syncPreview.scan.misplaced.length > 0 || moveMsg) && (
               <div style={{ marginTop: '0.75rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
                 {syncPreview.scan.misplaced.length > 0 && (
                   <>
@@ -1454,14 +1465,14 @@ export default function ObjectsPage() {
                       {qualityMetric === 'psfsw'
                         ? activeAnchor
                           ? ` · 1.0 = this target/filter's median of ${activeAnchor.subs} sub${activeAnchor.subs !== 1 ? 's' : ''}, fixed ${activeAnchor.set_at.slice(0, 10)}`
-                          : ' · scale not fixed yet — analyze to set it'
+                          : readOnly ? ' · scale not fixed yet — 1.0 = the median of these subs' : ' · scale not fixed yet — analyze to set it'
                         : ' · px'} · {cullFiles.length} {qualityMetric === 'psfsw' ? 'below' : 'above'} the limit
                       {qualityUnmeasured > 0 ? ` · ${qualityUnmeasured} not measurable (kept)` : ''}
                     </span>
                   )}
                   {/* The scale is meant to stay put, so this sits behind a
                       confirm: it moves every number ever shown for the pair. */}
-                  {qualityMetric === 'psfsw' && activeAnchor && !qualityAnalyzing && (
+                  {!readOnly && qualityMetric === 'psfsw' && activeAnchor && !qualityAnalyzing && (
                     confirmRebaseline ? (
                       <span style={{ display: 'inline-flex', gap: '0.4rem', alignItems: 'center' }}>
                         <span style={{ color: '#fbbf24', fontSize: '0.8rem' }}>Move the 1.0 point to today's median? Past numbers shift.</span>
@@ -1490,7 +1501,9 @@ export default function ObjectsPage() {
                 {qualityPaneOpen && qualityThreshold != null && qualityPoints.length > 0 && (
                   <>
                     <p className="cell-muted" style={{ fontSize: '0.8rem', margin: '0.5rem 0' }}>
-                      Drag the ▸ handle to set the limit — subs {qualityMetric === 'psfsw' ? 'below' : 'above'} it (including derived copies) are deleted from disk.
+                      {readOnly
+                        ? `Drag the ▸ handle to see which subs fall ${qualityMetric === 'psfsw' ? 'below' : 'above'} a limit — nothing is deleted here.`
+                        : `Drag the ▸ handle to set the limit — subs ${qualityMetric === 'psfsw' ? 'below' : 'above'} it (including derived copies) are deleted from disk.`}
                       {handDroppedHere > 0 && ` ${handDroppedHere} more dropped by eye in blink.`}
                     </p>
                     <SnrChart points={qualityPoints} threshold={qualityThreshold} onThresholdChange={setQualityThreshold}
@@ -1512,7 +1525,7 @@ export default function ObjectsPage() {
                     <button className="btn btn-ghost" onClick={() => setShowCullList(true)} disabled={cullFiles.length === 0}>
                       📋 View {cullFiles.length} excluded…
                     </button>
-                    {confirmDeleteSubs && cullFiles.length > 0 ? (
+                    {readOnly ? null : confirmDeleteSubs && cullFiles.length > 0 ? (
                       <>
                         <span style={{ color: '#f87171', fontSize: '0.85rem' }}>
                           Permanently delete {cullFiles.length} sub{cullFiles.length !== 1 ? 's' : ''} from disk?
@@ -1543,7 +1556,7 @@ export default function ObjectsPage() {
             )}
 
             <div className="form-actions">
-              {(syncPreview.scan.changes.length > 0 || syncPreview.scan.unadjustable.length > 0 || syncPreview.scan.relinkCount > 0) && (
+              {!readOnly && (syncPreview.scan.changes.length > 0 || syncPreview.scan.unadjustable.length > 0 || syncPreview.scan.relinkCount > 0) && (
                 <button className="btn btn-primary" onClick={handleApplySync} disabled={syncApplying || syncingId !== null || qualityDeleting}>
                   {syncApplying ? 'Applying…' : `Apply ${syncPreview.scan.changes.length} change${syncPreview.scan.changes.length !== 1 ? 's' : ''}${
                     syncPreview.scan.addCount > 0 ? ` · register ${syncPreview.scan.addCount}` : ''}${
@@ -1552,7 +1565,7 @@ export default function ObjectsPage() {
                 </button>
               )}
               <button className="btn btn-ghost" onClick={closeSyncPreview}>
-                {syncPreview.scan.changes.length > 0 || syncPreview.scan.unadjustable.length > 0 ? 'Cancel' : 'Close'}
+                {!readOnly && (syncPreview.scan.changes.length > 0 || syncPreview.scan.unadjustable.length > 0) ? 'Cancel' : 'Close'}
               </button>
             </div>
           </div>

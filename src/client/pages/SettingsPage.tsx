@@ -204,11 +204,14 @@ export default function SettingsPage() {
         </p>
       )}
 
-      {/* ── Images Folder ── only for copying imports, which read-only can't do. */}
-      {!readOnly && <div className="settings-card">
+      {/* ── Images Folder ── kept in read-only: it lives in this browser, not on
+          the server, and quality analysis and blink read the subs through it. */}
+      <div className="settings-card">
         <p className="settings-card__title">Images Folder</p>
         <p className="cell-muted" style={{ fontSize: '0.85rem', marginBottom: '1rem' }}>
-          Folder where imported frames are copied, organized into object/filter subfolders.
+          {readOnly
+            ? 'Folder holding your object/filter subfolders — used here to analyze and blink subs. Nothing in it is changed.'
+            : 'Folder where imported frames are copied, organized into object/filter subfolders.'}
         </p>
 
         <p className="cell-muted" style={{ fontSize: '0.8rem', marginBottom: '1rem' }}>
@@ -252,7 +255,7 @@ export default function SettingsPage() {
         {imagesFolderError && (
           <div className="error-banner" style={{ marginTop: '0.75rem' }}>{imagesFolderError}</div>
         )}
-      </div>}
+      </div>
 
       {/* ── Blink preview cache ── */}
       <div className="settings-card">
